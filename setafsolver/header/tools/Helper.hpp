@@ -28,6 +28,15 @@ class Helper
 				SignalReceivedException(string const& message) : std::logic_error(message) {}
 		};
 
+		/**
+		 * Thrown if writing to stdout fails
+		 */
+		class OutputException : public runtime_error
+		{
+			public:
+				OutputException(string const& message) : std::runtime_error(message) {}
+		};
+
 	private:		
 
 		/**
@@ -79,12 +88,12 @@ class Helper
 		static SignalType getSignalType();
 		
 		/**
-		 * Registers the signal handler. Does nothing if already registered
+		 * Registers the signal handler for SIGINT, SIGTERM, SIGALRM and SIGHUP (unless ignored), and ignores SIGXFSZ. Does nothing if already registered
 		 */
 		static void registerSignalHandlers();
 
 		/**
-		 * {@return True iff no signal has been received or the signal handler has not been initialized}
+		 * {@return True iff a signal has been received or the signal handler has not been initialized}
 		 */
 		static bool receivedSignal();
 

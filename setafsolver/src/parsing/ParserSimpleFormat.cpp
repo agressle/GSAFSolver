@@ -41,16 +41,11 @@ private:
 		/**
 		 * Creates a new instance and opens the specified file
 		 */
-		SimpleFormatReader(char const* const path)
-			try : file(path, ifstream::in), path(path)
-		{}
-		catch (exception const& ex)
+		SimpleFormatReader(char const* const path) : file(path, ifstream::in), path(path)
 		{
-			throw Parser::ParserException(fmt::format("Failed to open file {}: {}", path, ex.what()));
-		}
-		catch (...)
-		{
-			throw Parser::ParserException(fmt::format("Failed to open file {}", path));
+			if (!file.is_open())
+				throw Parser::ParserException(fmt::format("Failed to open file {}", path));
+			file.exceptions(ifstream::badbit);
 		}
 
 		/**
@@ -76,17 +71,11 @@ private:
 					throw Parser::ParserException(fmt::format("Failed reading from file {}", path));
 				}
 
-				if (line.empty())
-					continue;
+				//Remove leading and trailing blanks and tabs, including windows style line endings
+				line.erase(line.find_last_not_of(" \t\r") + 1);
+				line.erase(0, line.find_first_not_of(" \t"));
 
-				if (line.back() == '\r')
-				{
-					line.pop_back();
-					if (line.empty())
-						continue;
-				}
-
-				if (line[0] == '#')
+				if (line.empty() || line[0] == '#')
 					continue;
 
 				return line;
@@ -95,7 +84,7 @@ private:
 	};
 
 	/**
-	 * Encapsulates the parsing of the input file based on the simple format, i.e. integers separated by one empty space and ending with 0
+	 * Encapsulates the parsing of the input file based on the simple format, i.e. integers separated by blanks or tabs and ending with 0
 	 */
 	class SimpleFormatInstanceReader : SimpleFormatReader
 	{
@@ -106,7 +95,7 @@ private:
 		SimpleFormatInstanceReader(char const* const path) : SimpleFormatReader(path) {};
 
 		/**
-		* {@ the values of the next line (without the trailing 0) or none if no next line existed
+		* {@return the values of the next line (without the trailing 0) or none if no next line existed}
 		*/
 		optional<vector<ID>> getNextEntry()
 		{
@@ -114,16 +103,18 @@ private:
 			{
 				auto& line = *read;
 				vector<ID> vec;
-				stringstream stream(line);
-				string word;
-				while (stream >> word)
+				//The white space chars, as a stream would split at them but without the overhead
+				size_t position = line.find_first_not_of(" \t\v\f\r");
+				while (position != string::npos)
 				{
-					auto value = Helper::tryParseULong(word);
+					size_t const end = line.find_first_of(" \t\v\f\r", position);
+					auto value = Helper::tryParseULong(line.substr(position, end - position));
 
 					if (!value)
 						throw Parser::ParserException(fmt::format("The line '{}' in file '{}' is malformed.", line, path));
 
 					vec.push_back(*value);
+					position = line.find_first_not_of(" \t\v\f\r", end);
 				}
 
 				if (vec.size() < 2)
@@ -159,16 +150,16 @@ private:
 			if (auto read = SimpleFormatReader::getNextEntry())
 			{
 				auto& line = *read;
-				auto firstBlankIndex = line.find(" ");
-				if (firstBlankIndex == string::npos || firstBlankIndex == line.length())
+				auto firstBlankIndex = line.find_first_of(" \t");
+				if (firstBlankIndex == string::npos)
 					throw Parser::ParserException(fmt::format("The line '{}' in file '{}' does not contain a name", line, path));
 
 				auto number = Helper::tryParseULong(line.substr(0, firstBlankIndex));
 				if (!number)
 					throw Parser::ParserException(fmt::format("The line '{}' in file '{}' does not contain a valid argument id", line, path));
 
-				//Remove id part
-				line.erase(0, firstBlankIndex + 1);
+				//Remove the id and the blanks and tabs after it
+				line.erase(0, line.find_first_not_of(" \t", firstBlankIndex));
 				return pair(*number, line);
 			}
 			return {};
@@ -209,7 +200,7 @@ private:
 				auto& line = *read;
 
 				bool isPositive;
-				auto firstBlankIndex = line.find(" ");
+				auto firstBlankIndex = line.find_first_of(" \t");
 				if (firstBlankIndex == string::npos)
 				{
 					//Only the argument. We know that line is not empty
@@ -230,19 +221,20 @@ private:
 				}
 				else
 				{
-					//The name of the argument							
-					if (line.substr(0, firstBlankIndex) != "s" || line.length() < 3)
+					//The name of the argument behind the s and blanks or tabs
+					if (line.substr(0, firstBlankIndex) != "s")
 						throw Parser::ParserException(fmt::format("The line '{}' in file '{}' is malformed", line, path));
 
-					isPositive = line[2] != '-';
-					auto argumentName = line.substr(isPositive ? 2 : 3);
+					auto nameIndex = line.find_first_not_of(" \t", firstBlankIndex);
+					isPositive = line[nameIndex] != '-';
+					auto argumentName = line.substr(isPositive ? nameIndex : nameIndex + 1);
 					auto entry = argumentNameToArgumentMapping.find(argumentName);
 					if (entry == argumentNameToArgumentMapping.end())
 						throw Parser::ParserException(fmt::format("The argument {} referenced in file '{}' does not exist", argumentName, path));
 
 					auto& mapping = *entry;
 					if (!mapping.second.has_value())
-						throw Parser::ParserException(fmt::format("The argument {} referenced in file '{}' is not unqiue", argumentName, path));
+						throw Parser::ParserException(fmt::format("The argument {} referenced in file '{}' is not unique", argumentName, path));
 
 					return pair(*mapping.second, isPositive ? 1 : -1);
 				}
@@ -307,24 +299,26 @@ public:
 			//Validate the attack members
 			for (auto it = line.begin() + 1; it != line.end(); it++)
 				if (*it == 0 || *it > numArguments)
-					throw Parser::ParserException(fmt::format("The attack {} refereces argument {} that does not exist", attackCount + 1, *it));
+					throw Parser::ParserException(fmt::format("The attack {} references argument {} that does not exist", attackCount + 1, *it));
 
-			attackBuffer.emplace_back(line[0], vector<ID>{ line.begin() + 1, line.end() }, false);
+			//Sort and remove duplicate entries, ensuring that every argument occurs at most once per attack
+			vector<ID> members{ line.begin() + 1, line.end() };
+			sort(members.begin(), members.end());
+			members.erase(unique(members.begin(), members.end()), members.end());
+			attackBuffer.emplace_back(line[0], std::move(members), false);
 		}
 		if (attackCount != numAttacks)
-			throw Parser::ParserException("The instance contains less attacks than specified in the preamble");
+			throw Parser::ParserException("The instance contains fewer attacks than specified in the preamble");
 				
-		//Sort the attacks by member count by. This ensures that a given attack cannot be a proper subset of a previous one
-		sort(attackBuffer.begin(), attackBuffer.end(), [](auto a, auto b) {return get<1>(a).size() < get<1>(b).size(); });
+		//Sort the attacks by member count. This ensures that a given attack cannot be a proper subset of a previous one
+		sort(attackBuffer.begin(), attackBuffer.end(), [](auto const& a, auto const& b) {return get<1>(a).size() < get<1>(b).size(); });
 
 		//Eliminate subsumed attacks
 		IDTrie trie;
 		size_t subsumedCount = 0;
 		for (auto& [attackedArgument, members, isSubsumed] : attackBuffer)
 		{			
-			Helper::throwExceptionIfReceivedSignal();
-
-			sort(members.begin(), members.end());
+			Helper::throwExceptionIfReceivedSignal();			
 
 			if (trie.containsSubsetOf(attackedArgument, members))
 			{
@@ -336,8 +330,7 @@ public:
 		}		
 
 		//Create the instance
-		Instance instance(numArguments, numAttacks - subsumedCount);
-		vector<ID> argumentOccurenceWatch(numArguments, 0); //Used to make sure that every argument is only contained once in every clause			
+		Instance instance(numArguments, numAttacks - subsumedCount);		
 
 		attackCount = 0;
 		for (auto& [attackedArgumentNumber, members, isSubsumed] : attackBuffer)
@@ -358,22 +351,17 @@ public:
 				else
 				{
 					auto attackMemberID = member - 1;
-					auto& argOccurence = argumentOccurenceWatch[attackMemberID];
-					if (argOccurence < attackCount + 1) //First time this argument appears in this attack
-					{
-						auto& attackMember = instance.getArgument(attackMemberID);
-						attack.addArgument(attackMember, -1);
+					auto& attackMember = instance.getArgument(attackMemberID);
+					attack.addArgument(attackMember, -1);
 
-						//Initialize the heuristics value of each argument to the number of attacks in occurs in to later be used for heuristics
-						attackMember.setHeuristicsValue(attackMember.getHeuristicsValue() + 1.0);
-						argOccurence++;
-					}
+					//Initialize the heuristics value of each argument to the number of attacks it occurs in to later be used for heuristics
+					attackMember.setHeuristicsValue(attackMember.getHeuristicsValue() + 1.0);
 				}
 			}
 			attackCount++;
 		}
 
-		unordered_map<string, optional<Argument*>> argumentNameToArgumentMapping; //A mapping from names to argument or none if the name occurs multiple times. This is relevant in the that the required argument file references this name
+		unordered_map<string, optional<Argument*>> argumentNameToArgumentMapping; //A mapping from names to argument or none if the name belongs to several arguments. This is relevant in case the required arguments file references this name
 
 		//Read Description file
 		if (descriptionPath != nullptr)
@@ -391,7 +379,7 @@ public:
 				auto entry = argumentNameToArgumentMapping.find(name);
 				if (entry == argumentNameToArgumentMapping.end())
 					argumentNameToArgumentMapping[name] = &argument;
-				else
+				else if ((*entry).second != &argument)
 					(*entry).second.reset();
 				argument.setName(name);
 			}

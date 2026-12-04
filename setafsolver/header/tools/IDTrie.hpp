@@ -27,7 +27,7 @@ class IDTrie
 		};
 
 		/**
-		 * The root nodes for each attacked arguments
+		 * The root node for each attacked argument
 		 */
 		unordered_map<ID, Node*> rootNodes;
 
@@ -37,7 +37,7 @@ class IDTrie
 		deque<Node> nodeStash;
 
 		/**
-		 * Helper for the conainsSubsetOf function. Stores nodes that need to be process next with the respective index in the size.
+		 * Helper for the containsSubsetOf function. Stores nodes that need to be processed next with the respective index in the second value.
 		 */
 		deque<pair<Node*, size_t>> nodesToProcess;		
 		

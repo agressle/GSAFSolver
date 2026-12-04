@@ -24,9 +24,10 @@ void IDTrie::insert(ID attackedArgument, vector<ID> const& members)
 bool IDTrie::containsSubsetOf(ID attackedArgument, vector<ID> const& members)
 {
 	//Find the root node for the attacked argument	
-	auto rootNode = rootNodes[attackedArgument];
-	if (rootNode == nullptr)
+	auto rootEntry = rootNodes.find(attackedArgument);
+	if (rootEntry == rootNodes.end())
 		return false;
+	auto rootNode = rootEntry->second;
 	
 	//Initialize the helper
 	nodesToProcess.clear();
@@ -42,13 +43,13 @@ bool IDTrie::containsSubsetOf(ID attackedArgument, vector<ID> const& members)
 			return true;
 		
 		if(index == members.size())
-			continue;;
+			continue;
 
 		//Add the current node with incremented index. Case where the current element is not contained but there might still be a subset with the current element.
 		nodesToProcess.emplace_back(node, index + 1);		
-		node = node->children[members[index]];
-		if (node != nullptr)		
-			nodesToProcess.emplace_back(node, index + 1);  //The current element is contained. Thus we add it second so that we go depth first
+		auto child = node->children.find(members[index]);
+		if (child != node->children.end())
+			nodesToProcess.emplace_back(child->second, index + 1);  //The current element is contained. Thus we add it second so that we go depth first
 	}
 
 	return false;

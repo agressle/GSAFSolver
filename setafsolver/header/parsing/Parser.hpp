@@ -1,5 +1,5 @@
 #pragma once
-#include "../datamodel/instance.hpp"
+#include "../datamodel/Instance.hpp"
 #include <stdexcept>
 
 class Parser

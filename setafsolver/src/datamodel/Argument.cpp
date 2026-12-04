@@ -3,32 +3,73 @@
 #include "../../header/datamodel/Misc.hpp"
 #include "../../header/datamodel/Instance.hpp"
 #include "../../header/tools/Helper.hpp"
-#include <fmt/core.h>
 #include <iostream>
 #include <cassert>
-#include <tuple>
 
 using namespace std;
 
-Argument::Argument(ID const& id, ID const& position, string const& name) : id(id), position(position), name(name) {};
-Argument::Argument(ID const& id, ID const& position) : id(id), position(position), name(std::to_string(id + 1)) {};
-Argument::Argument(ID const& id) : id(id), position(id), name(std::to_string(id + 1)) {};
+AdmissibilityWatch::AdmissibilityWatch(Argument& argument, size_t attack, size_t attack_arg, size_t defeating_attack) noexcept
+	: argument(argument), attack(attack), attack_arg(attack_arg), defeating_attack(defeating_attack)
+{}
+
+Argument::Argument(ID const& id) : id(id), position(id), name(std::to_string(id + 1)) {} ;
+
+void Argument::initTables(Argument* arguments, size_t count)
+{
+	base = arguments;
+	litValueStorage.assign(2 * count, 0);
+	watchStorage.clear();
+	watchStorage.resize(2 * count);
+}
+
+Lit Argument::makeLit(ID const& id, Sign const& sign)
+{
+	return static_cast<Lit>(id << 1) | (sign < 0 ? 1u : 0u);
+}
+
+Argument* Argument::argOf(Lit const& lit)
+{
+	return base + (lit >> 1);
+}
+
+Sign Argument::signOf(Lit const& lit)
+{
+	return (lit & 1u) ? -1 : 1;
+}
+
+Sign Argument::litValue(Lit const& lit)
+{
+	return litValueStorage[lit];
+}
+
+Sign Argument::argValue(Lit const& lit)
+{
+	return litValueStorage[lit & ~1u];
+}
+
+Sign const* Argument::litValues()
+{
+	return litValueStorage.data();
+}
+
+vector<Watch>& Argument::watchListOf(Lit const& lit)
+{
+	return watchStorage[lit];
+}
+
+Lit Argument::lit(Sign const& sign) const
+{
+	return makeLit(id, sign);
+}
 
 void Argument::setName(string const& name)
 {
 	this->name = name;
 }
 
-string Argument::getName() const
+string const& Argument::getName() const
 {
 	return name;
-}
-
-void Argument::setIdAndPosition(ID const& id)
-{
-	this->id = id;
-	this->name = std::to_string(id + 1);
-	this->setPosition(id);
 }
 
 ID Argument::getId() const
@@ -51,7 +92,7 @@ ID Argument::getPosition() const
 	return position;
 }
 
-void Argument::setValue(Sign const& value, DL const& dl, Clause* reason, Instance &instance)
+void Argument::setValue(Sign const& value, DL const& dl, Clause* reason)
 {	
 	assert(value >= -1);
 	assert(value <= 1);
@@ -79,53 +120,50 @@ void Argument::setValue(Sign const& value, DL const& dl, Clause* reason, Instanc
 
 	this->value = value;
 	this->dl = dl;
-	if (this->reason != nullptr && this->reason->decrementUseCounter())
-		instance.recycleClause(*reason);
-	
-	this->reason = reason;
+	//Keep the literal table in sync with the value field
+	litValueStorage[id << 1] = value;
+	litValueStorage[(id << 1) | 1] = -value;
+
+	//Arguments should only be assigned if they are currently unassigned, thus there should be no reason set already
+	assert(this->reason == nullptr);
 	if (reason != nullptr)
 		reason->incrementUseCounter();
+
+	this->reason = reason;
+
 }
 
-Sign Argument::getValueFast() const
+Sign Argument::getValue() const
 {
 	return value;
 }
 
-Sign Argument::getValue(DL const& dl) const
-{
-	return this->dl > dl ? 0 : value;
-}
-
-void Argument::addWatchedIn(Clause& clause)
+void Argument::addWatchedIn(Clause& clause, Sign const& sign, Lit const& blocker)
 {
 	clause.incrementUseCounter();
-	auto index = watchedIn.size();
-	watchedIn.push_back(&clause);
-	watchedInClauseIndex[clause.getId()] = index;
+	watchStorage[lit(sign)].push_back(Watch{ &clause, blocker });
 }
 
-bool Argument::removeWatchedIn(Clause& clause)
+vector<Watch>& Argument::getWatchedInList(Sign const& sign)
 {
-	auto node = watchedInClauseIndex.extract(clause.getId());
-	assert(!node.empty());
-	
-	auto& index = node.mapped();
-	assert(index < watchedIn.size());
+	return watchStorage[lit(sign)];
+}
 
-	auto isNotLast = index + 1 < watchedIn.size();
-	Helper::swapRemove(watchedIn, index);
-	
-	if (isNotLast)
-	{
-		//Update the index of the clause we swapped in for the one we removed
-		assert(index < watchedIn.size());
-		auto otherClause = watchedIn[index];
-		auto [_, wasInserted] = watchedInClauseIndex.insert_or_assign(otherClause->getId(), index);
-		assert(!wasInserted);
-	}
+bool Argument::removeWatchedIn(Clause& clause, Sign const& sign)
+{
+	//The propagation function in the solver usually already removes the entries while traversing.
+	//Thus, this function should only be called in unusual cases when a watch is moved outside of propagation.
+	//Therefore, we allow a linear search here while starting at the end to find the recently added clauses first, assuming these are more likely to change. 	
+	auto& list = watchStorage[lit(sign)];
+	for (size_t index = list.size(); index-- > 0;)
+		if (list[index].clause == &clause)
+		{
+			Helper::swapRemove(list, index);
+			return clause.decrementUseCounter();
+		}
 
-	return clause.decrementUseCounter();	
+	assert(false); //We should never get here, as the caller should ensure that the clause is in the watchedIn list
+	return false;
 }
 
 void Argument::setHeuristicsValue(double const& value)
@@ -141,6 +179,7 @@ double Argument::getHeuristicsValue() const
 void Argument::addAttackedBy(Clause& clause)
 {
 	this->attackedBy.push_back(&clause);
+	this->attackedByBlocker.push_back(nullptr);
 }
 
 Clause& Argument::getAttackingClause(size_t const& index) const
@@ -152,6 +191,18 @@ Clause& Argument::getAttackingClause(size_t const& index) const
 size_t Argument::getAttackedByCount() const
 {
 	return attackedBy.size();
+}
+
+Argument* Argument::getAttackBlocker(size_t const& index) const
+{
+	assert(index < attackedByBlocker.size());
+	return attackedByBlocker[index];
+}
+
+void Argument::setAttackBlocker(size_t const& index, Argument* blocker)
+{
+	assert(index < attackedByBlocker.size());
+	attackedByBlocker[index] = blocker;
 }
 
 pair<vector<Clause*>::const_iterator, vector<Clause*>::const_iterator> Argument::getAttackedByIterator() const
@@ -166,11 +217,8 @@ void Argument::setWatchedAttackedIndex(Clause& clause, size_t const& index)
 
 	auto [begin, end] = clause.getMembersIterator();	
 	begin++; //Skip first (= attacked argument, i.e. this)
-	for (auto& member = begin; begin != end; begin++)
-	{		
-		auto& [argument, sign] = *member;
-		argument->stabilityWatchPush(*this, index);
-	}
+	for (; begin != end; begin++)
+		argOf(*begin)->stabilityWatchPush(*this, index);
 }
 
 size_t Argument::getWatchedAttackIndex() const
@@ -179,34 +227,75 @@ size_t Argument::getWatchedAttackIndex() const
 	return watchedInAttackIndex;
 }
 
-size_t Argument::getWatchedInCount() const
-{
-	return watchedIn.size();
-}
-
-Clause& Argument::getWatchedInElementAt(size_t const& index) const
-{
-	assert(index < watchedIn.size());
-	return *watchedIn[index];
-}
-
 bool Argument::stabilityWatchIsEmpty() const
-{
-	return stabilityWatch.empty();
+{	
+	return semanticsWatch.empty();
 }
 
 pair<Argument&, size_t> Argument::stabilityWatchPop()
-{
-	assert(!stabilityWatch.empty());
-	auto& [argument, index] = stabilityWatch.back();
+{	
+	assert(!semanticsWatch.empty());
+	auto& [argument, index] = semanticsWatch.back().stability;
 	auto returnValue = pair<Argument&, size_t>(*argument, index);
-	stabilityWatch.pop_back();
+	semanticsWatch.pop_back();
 	return returnValue;
 }
 
 void Argument::stabilityWatchPush(Argument& argument, size_t const& index)
+{	
+	semanticsWatch.emplace_back(StabilityWatch(&argument, index));
+}
+
+size_t Argument::getSemanticsWatchCount() const
 {
-	stabilityWatch.emplace_back(&argument, index);
+	return semanticsWatch.size();
+}
+
+void Argument::clearSemanticsWatch()
+{
+	semanticsWatch.clear();
+	semanticsWatch.shrink_to_fit();
+}
+
+bool Argument::admissibilityWatchIsEmpty() const
+{
+	return semanticsWatch.empty();
+}
+
+AdmissibilityWatch Argument::admissibilityWatchPop()
+{
+	assert(!semanticsWatch.empty());
+	auto watch = semanticsWatch.back().admissibility;	
+	semanticsWatch.pop_back();
+	return watch;
+}
+
+void Argument::admissibilityWatchPush(AdmissibilityWatch watch)
+{
+	semanticsWatch.emplace_back(watch);
+}
+
+std::pair<size_t, size_t> Argument::getDefenseWatch(size_t attack_index) const
+{
+	assert(attack_index < defenseWatch.size());
+	return defenseWatch[attack_index];
+}
+
+void Argument::setDefenseWatch(size_t attack_index, size_t defeated_argument_index, size_t defending_attack_index)
+{
+	if (defenseWatch.size() <= attack_index)
+		defenseWatch.resize(attackedBy.size(), std::pair<size_t, size_t>(std::numeric_limits<size_t>::max(), std::numeric_limits<size_t>::max()));
+	defenseWatch[attack_index] = { defeated_argument_index, defending_attack_index };
+}
+
+size_t Argument::getDefeatingAttackHint() const
+{
+	return defeatingAttackHint;
+}
+
+void Argument::setDefeatingAttackHint(size_t const& index)
+{
+	defeatingAttackHint = index;
 }
 
 Clause* Argument::getReason()
@@ -214,23 +303,23 @@ Clause* Argument::getReason()
 	return reason;
 }
 
-void Argument::reset()
+void Argument::reset(Instance& instance)
 {
 	#ifdef TRACE
 		cout << "\tReset " << getName() << endl;
 	#endif
 	value = 0;
 	dl = std::numeric_limits<ID>::max();
-}
+	//Keep the literal table in sync with the value field
+	litValueStorage[id << 1] = 0;
+	litValueStorage[(id << 1) | 1] = 0;
 
-string Argument::toString()
-{	
-	if (value == 0)
-		return fmt::format("?{}", getName());
-	else
-		return fmt::format("{}{}@{}<-{}",
-			value == -1 ? "-" : "",
-			getName(),
-			getDl(),
-			reason == nullptr ? "guess" : to_string(reason->getId()));
+	//We release the reason now, while it is still cached
+	if (reason != nullptr)
+	{
+		Clause* const oldReason = reason;
+		reason = nullptr;
+		if (oldReason->decrementUseCounter())
+			instance.recycleClause(*oldReason);
+	}
 }

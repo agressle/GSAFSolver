@@ -1,6 +1,6 @@
 #pragma once
 
-//For debugging proposes
+//For debugging purposes
 //#define TRACE
 
 /**
@@ -17,3 +17,8 @@ using ID = unsigned long;
  * Used for decision levels
  */
 using DL = unsigned long;
+
+/**
+ * A member of a clause, packed closely for better cache locality into 32 bits as 2 * id + (1 if the sign is -1)
+ */
+using Lit = unsigned int;

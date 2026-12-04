@@ -1,6 +1,5 @@
 #include "../../header/datamodel/Clause.hpp"
 #include "../../header/datamodel/Argument.hpp"
-#include <fmt/core.h>
 #include <cassert>
 #include <iostream>
 
@@ -14,6 +13,7 @@ void Clause::reset(ClauseType const& clauseType)
 	firstWatch = 0;
 	secondWatch = 0;
 	this->clauseType = clauseType;
+	lbd = 0;
 	members.clear();
 }
 
@@ -34,7 +34,7 @@ ID Clause::getId() const
 
 void Clause::setAttacked(Argument& argument, Sign const& sign)
 {
-	assert(members.size() == 0);	
+	assert(members.size() == 0);
 	addArgument(argument, sign);
 	argument.addAttackedBy(*this);
 }
@@ -43,31 +43,40 @@ Argument& Clause::getAttackedArgument() const
 {
 	assert(members.size() > 0); //Should never be the case
 	assert(isAttack() || isSelfAttack()); //Only makes sense for attacks, as learned clauses have no real 'attacked' argument
-	return *members[0].first;
+	return *Argument::argOf(members[0]);
 }
 
 void Clause::addArgument(Argument& argument, Sign const& sign)
 {
+	Lit const lit = argument.lit(sign);
+
 	//Update watches
 	if (members.size() < 2)
 	{
-		argument.addWatchedIn(*this);
-		if (members.size() == 1)
+		//We use the other watched member as blocker.
+		//For the first argument, as there is no other yet, we just use the argument itself.
+		//If this is the first member, we watch the first member for both watches
+		argument.addWatchedIn(*this, sign, members.empty() ? lit : members[0]);
+		if (!members.empty())
 			secondWatch = 1;
 	}
-	members.emplace_back(&argument, sign);
+	members.push_back(lit);
 }
 
-pair<vector<pair<Argument*, Sign>>::iterator, vector<pair<Argument*, Sign>>::iterator> Clause::getMembersIterator()
+pair<vector<Lit>::iterator, vector<Lit>::iterator> Clause::getMembersIterator()
 {
 	assert(members.size() > 0);
 	return pair(members.begin(), members.end());
 }
 
-pair<Argument*, Sign> const* Clause::get_member_element_at(size_t const& index) const
+Lit Clause::litAt(size_t const& index) const
 {
-	assert(index < members.size());	
-	return &(members[index]);	
+	return members[index];
+}
+
+Lit const* Clause::litData() const
+{
+	return members.data();
 }
 
 size_t Clause::getMemberCount() const
@@ -98,23 +107,11 @@ void Clause::markAsSelfAttack()
 	clauseType = ClauseType::SelfAttack;
 }
 
-void Clause::markAsLearned()
-{
-	clauseType = ClauseType::Learned;
-}
-
-/*
-void Clause::markAsOutput()
-{
-	clauseType == ClauseType::Output;
-}
-*/
-
 void Clause::markAsForgotten(size_t const& index)
 {
-	assert(clauseType == ClauseType::Learned);	
+	assert(clauseType == ClauseType::Learned);
 	clauseType = ClauseType::Forgotten;
-	setForgottenIndex(index);	
+	setForgottenIndex(index);
 }
 
 void Clause::setForgottenIndex(size_t const& index)
@@ -129,13 +126,23 @@ size_t Clause::getForgottenIndex() const
 	return indexInForgottenClausesVector;
 }
 
+unsigned int Clause::getLbd() const
+{
+	return lbd;
+}
+
+void Clause::setLbd(unsigned int lbd)
+{
+	this->lbd = lbd;
+}
+
 bool Clause::isSelfAttack() const
 {
 	return clauseType == ClauseType::SelfAttack;
 }
 
 bool Clause::isForgotten() const
-{	
+{
 	return clauseType == ClauseType::Forgotten;
 }
 
@@ -144,22 +151,16 @@ bool Clause::isAttack() const
 	return clauseType == ClauseType::Attack;
 }
 
-bool Clause::isNotBlocked(DL const& dl) const
+Argument* Clause::getBlockingMember() const
 {
-	if (isSelfAttack()) return false;
-	assert(clauseType == ClauseType::Attack);	
+	assert(clauseType == ClauseType::Attack);
 	auto begin = members.begin();
-	auto end = members.end();	
+	auto end = members.end();
 	begin++; //Skip attacked argument
 	for (; begin != end; begin++)
-		if(begin->first->getValue(dl) == -1)
-			return false;
-	return true;	
-}
-
-pair<size_t, size_t> Clause::getWatches() const
-{
-	return pair(firstWatch, secondWatch);
+		if (Argument::argValue(*begin) == -1)
+			return Argument::argOf(*begin);
+	return nullptr;
 }
 
 size_t Clause::getFirstWatch()
@@ -180,58 +181,39 @@ bool Clause::setWatch(bool const& isFirst, size_t const& index)
 		return false; //Nothing to do
 
 	//Update watches
-	members[*oldWatch].first->removeWatchedIn(*this); //We don't care for the bool returned as we will increment the use counter again next line
-	members[index].first->addWatchedIn(*this);
+	Argument::argOf(members[*oldWatch])->removeWatchedIn(*this, Argument::signOf(members[*oldWatch])); //We don't care for the bool returned as we will increment the use counter again next line
+	Argument::argOf(members[index])->addWatchedIn(*this, Argument::signOf(members[index]), members[isFirst ? secondWatch : firstWatch]);
 	*oldWatch = index;
 	return true;
 }
 
-bool Clause::watchesAreInvalidArgSet(DL const& dl) const
+void Clause::moveWatch(bool const& isFirst, size_t const& index)
 {
-	auto& [firstWatchedArgument, firstSign] = members[firstWatch];
-	auto& [secondWatchedArgument, secondSign] = members[secondWatch];
+	(isFirst ? firstWatch : secondWatch) = index;
 
-	//OK as we assume that at least on argument is not 0
-	return firstWatchedArgument->getValue(dl) != firstSign && secondWatchedArgument->getValue(dl) != secondSign;
+	//The caller must remove the entry of the old watch. Thus, the usage counter stays the same and we add the new entry to the watch list of the literal
+	Argument::watchListOf(members[index]).push_back(Watch{ this, members[isFirst ? secondWatch : firstWatch] });
+}
+
+void Clause::removeWatches()
+{
+	if (secondWatch != firstWatch)
+		Argument::argOf(members[secondWatch])->removeWatchedIn(*this, Argument::signOf(members[secondWatch]));
+	Argument::argOf(members[firstWatch])->removeWatchedIn(*this, Argument::signOf(members[firstWatch]));
 }
 
 void Clause::printTrace()
 {
 	bool isFirst = true;
-	for (auto& [argument, sign] : members)
+	for (auto lit : members)
 	{
-		if (isFirst)					
+		if (isFirst)
 			isFirst = false;
 		else
 			cout << " ";
-		
-		if (sign == -1)
+
+		if (Argument::signOf(lit) == -1)
 			cout << "-";
-		cout << argument->getName();
+		cout << Argument::argOf(lit)->getName();
 	}
 }
-
-string Clause::toString()
-{
-	string returnValue = to_string(id);
-	returnValue += ": ";
-	ID count = 0;
-	for (auto& [argument, sign] : members)
-	{
-		if (count == firstWatch)
-			returnValue += "(";
-		if (count == secondWatch)
-			returnValue += "[";
-		if (sign == -1)
-			returnValue += "-";
-		returnValue += argument->getName() + string("=") + to_string(argument->getValueFast()) + string("@") + to_string(argument->getDl());
-		if (count == secondWatch)
-			returnValue += "]";
-		if (count == firstWatch)
-			returnValue += ")";
-		returnValue += " ";
-		count++;
-	}
-	return returnValue;
-}
-

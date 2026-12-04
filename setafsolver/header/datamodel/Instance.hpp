@@ -47,7 +47,7 @@ class Instance
 		deque<Clause*> learnedClauses;
 
 		/**
-		 * /All clauses that have been marked as forgotten but are still used somewhere
+		 * All clauses that have been marked as forgotten but are still used somewhere
 		 */
 		vector<Clause*> forgottenClauses;
 
@@ -62,27 +62,19 @@ class Instance
 		ID nextClauseID;		
 
 		/**
-		 * {@return a new clause, either recycle a used clause that has been forgotten one or a new one with a given initial capacity}
+		 * The proof file to which clause deletions are written or nullptr if deletions are not written
+		 */
+		ofstream* deletionProofFile = nullptr;
+
+		/**
+		 * {@return a new clause with the given initial capacity and type, either a recycled clause that has been forgotten or a new one}
 		 */
 		Clause& getNewClause(size_t const& capacity, Clause::ClauseType const& clauseType);
 
 		/**
-		 * Write the clause to the proof file.
-		 */		
-		void writeProofClause(Clause* clause, std::unique_ptr<ofstream>& proofFile)
-		{
-			*proofFile << "d "; 
-
-			for (auto [beginMember, endMember] = clause->getMembersIterator(); beginMember != endMember; beginMember++)
-			{
-				auto& [argument, sign] = *beginMember;
-				if (sign == -1)
-					*proofFile << "-";
-				*proofFile << argument->getName();
-				*proofFile << " ";
-			}
-			*proofFile << "0\n";
-		}
+		 * Writes the deletion of the clause to the proof file.
+		 */
+		void writeProofDeletion(Clause* clause);
 
 	public:
 		
@@ -91,9 +83,9 @@ class Instance
 		 */
 		Instance(ID const& numArguments, ID const& numAttacks);
 
-		Instance(const Instance& other) = default;
+		Instance(const Instance& other) = delete;
 		Instance(Instance&& other) = default;
-		Instance& operator=(const Instance& other) = default;
+		Instance& operator=(const Instance& other) = delete;
 		Instance& operator=(Instance&& other) = default;
 		
 		/**
@@ -117,11 +109,6 @@ class Instance
 		void addRequiredArgument(Argument& argument, Sign const& sign);
 
 		/**
-		 * Prints a representation of this instance to cout. Used for debugging.
-		 */
-		void print();
-
-		/**
 		 * {@return a copy of the vector of all arguments}
 		 */
 		vector<Argument*> getArgumentsCopy();
@@ -132,33 +119,32 @@ class Instance
 		pair<vector<Clause>::iterator, vector<Clause>::iterator> getAttackIterator();		
 
 		/**
-		 * {@return a pair consisting of the begin and and iterator of the arguments}
+		 * {@return a pair consisting of the begin and end iterator of the arguments}
 		 */
 		pair<vector<Argument>::iterator, vector<Argument>::iterator> getArgumentsIterator();
 
 		/**
-		 * {@return a pair consisting of the begin and and iterator of the required arguments}
+		 * {@return a pair consisting of the begin and end iterator of the required arguments}
 		 */
 		pair<vector<pair<Argument*, Sign>>::iterator, vector<pair<Argument*, Sign>>::iterator> getRequiredArgumentsIterator();
 
 		/**
 		 * {@return the number of attacks}
 		 */
-		size_t getNumberOfAttacks() const;
-		
-		/**
-		 * {@return a new clause flagged as output clause, either recycle a used clause that has been forgotten one or a new one with a given initial capacity}
-		 */
-		//Clause& getNewOutputClause(size_t const& capacity);
-		
+		size_t getNumberOfAttacks() const;		
 
 		/**
-		 * {@return a new clause flagged as leanred clause, either recycle a used clause that has been forgotten one or a new one with a given initial capacity}
+		 * {@return a new clause flagged as learned clause with the given initial capacity, either a recycled clause that has been forgotten or a new one}
 		 */
 		Clause& getNewLearnedClause(const size_t& capacity);
 
 		/**
-		 * Removes the given clause from the list of forgot clauses and adds it to the list of available clauses, if the clause is marked as forgotten
+		 * {@return a new clause that is not part of the instance but is also never forgotten}
+		 */
+		Clause& getNewPermanentClause(const size_t& capacity);
+
+		/**
+		 * Removes the given clause from the list of forgotten clauses and adds it to the list of available clauses, if the clause is marked as forgotten
 		 */
 		void recycleClause(Clause& clause);
 
@@ -168,7 +154,12 @@ class Instance
 		size_t getNumberOfLearnedClauses() const;
 
 		/**
-		 * Marks the given number of clauses as forgotten
+		 * Forgets the given number of learned clauses. We forget clauses based on LBD, highest first and based on age as tiebreaker, oldest first.
 		 */		
-		void forgetClauses(size_t amountOfClausesToForget, std::unique_ptr<ofstream>& proofFile, bool generateProof);
+		void forgetClauses(size_t amountOfClausesToForget);
+
+		/**
+		 * Sets the proof file to which clause deletions are written or nullptr if they are not written (any more)
+		 */
+		void setDeletionProofFile(ofstream* proofFile);
 };

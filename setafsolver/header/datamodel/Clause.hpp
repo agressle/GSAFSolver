@@ -1,6 +1,5 @@
 #pragma once
 
-#include <variant>
 #include <vector>
 #include <string>
 #include "Misc.hpp"
@@ -17,7 +16,7 @@ class Clause
 		/**
 		* The types of clauses
 		*/
-		enum class ClauseType { Attack, SelfAttack, Learned, /*Output,*/ Forgotten };
+		enum class ClauseType { Attack, SelfAttack, Learned, Forgotten };
 
 	private:
 		/**
@@ -32,14 +31,19 @@ class Clause
 		 * The index in the members vector of the argument that is the second watched argument
 		 */
 		size_t secondWatch = 0;
+
 		/**
 		 * The members of this clause
 		 */
-		vector<pair<Argument*, Sign>> members;
+		vector<Lit> members;
 		/**
 		 * The type of the clause
 		 */
 		ClauseType clauseType;
+		/**
+		 * The literal block distance (LBD) of this clause. This is the number of distinct decision levels of the members of this clause when it was built. Used in clause forgetting, where clauses with high LBD are forgotten first
+		 */
+		unsigned int lbd = 0;
 		/**
 		 * The usage counter of the clause. Only relevant for learned and forgotten clauses
 		 */
@@ -57,7 +61,7 @@ class Clause
 		Clause(ID const& id, size_t const& capacity, ClauseType const& clauseType);
 
 		/**
-		 * Creates a new clause with a given id and and type with initial capacity 0
+		 * Creates a new clause with a given id and type with initial capacity 0
 		 */
 		Clause(ID const& id, ClauseType const& clauseType);		
 
@@ -105,12 +109,17 @@ class Clause
 		/**
 		 * {@return Returns a pair of the start and end iterators over the members of this clause}
 		 */
-		pair<vector<pair<Argument*, Sign>>::iterator, vector<pair<Argument*, Sign>>::iterator> getMembersIterator();
+		pair<vector<Lit>::iterator, vector<Lit>::iterator> getMembersIterator();
 
 		/**
-		 * {@return Returns the member clause at a given index}
+		 * {@return The literal corresponding to the member at the given index}
 		 */
-		pair<Argument*, Sign> const* get_member_element_at(size_t const& index) const;
+		Lit litAt(size_t const& index) const;
+
+		/**
+		 * {@return A pointer to the literals of this clause}
+		 */
+		Lit const* litData() const;
 
 		/**
 		 * {@return Returns the count of members of this attack}
@@ -135,19 +144,9 @@ class Clause
 		bool isNotUsed();
 
 		/**
-		 * /Marks the clause as an attack that contains the attacked argument as member
+		 * Marks the clause as an attack that contains the attacked argument as member
 		 */
 		void markAsSelfAttack();
-
-		/**
-		 * Marks the clause as learned clause, setting the usage counter to 0
-		 */
-		void markAsLearned();
-
-		/**
-		 * Marks the clause as output clause
-		 */
-		void markAsOutput();
 
 		/**
 		 * Marks the clause as forgotten with the given index. Only allowed for clauses that are flagged as learned		 
@@ -165,6 +164,16 @@ class Clause
 		size_t getForgottenIndex() const;
 
 		/**
+		 * {@return The literal block distance of this clause}
+		 */
+		unsigned int getLbd() const;
+
+		/**
+		 * Sets the literal block distance of this clause
+		 */
+		void setLbd(unsigned int lbd);
+
+		/**
 		 * {@return Returns true iff this clause is an attack of the original instance that contained a self attack}
 		 */
 		bool isSelfAttack() const;
@@ -180,14 +189,9 @@ class Clause
 		bool isAttack() const;
 
 		/**
-		 * {@return Returns true if the attack is not blocked, i.e. every attacking argument is either in or not assigned}
+		 * {@return A body argument of this attack that is out, or nullptr if there is none. Only returns reasonable data for clauses that represent attacks and that are not self-attacks.}
 		 */
-		bool isNotBlocked(DL const& dl) const;
-
-		/**
-		 * {@return Returns the watches of this clause}
-		 */
-		pair<size_t, size_t> getWatches() const;
+		Argument* getBlockingMember() const;
 
 		/**
 		 * {@return The index of the first watched argument }
@@ -205,18 +209,19 @@ class Clause
 		bool setWatch(bool const& isFirst, size_t const& index);
 
 		/**
-		 * Checks if the watched are valid, assuming that at least one argument does not have value 0
-		 */
-		bool watchesAreInvalidArgSet(DL const& dl) const;
+		* Moves the given watch to the member with the given index and adds this clause to its watchedIn list.
+		* For performance reasons, we do not remove this clause from the watchedIn list of the old argument. This must be done by the caller.
+		*/
+		void moveWatch(bool const& isFirst, size_t const& index);
 
 		/**
-		 * Prints the trace of the current clause to stdout (for debug proposes)
+		 * Removes this clause from the watchedIn lists of its watched members. Used when the clause is forgotten. Illegal to be called while the watchedIn list is traversed
+		 */
+		void removeWatches();
+
+		/**
+		 * Prints the trace of the current clause to stdout (for debugging purposes)
 		 */
 		void printTrace();
-
-		/**
-		 * Returns a string representation of this clause
-		 */
-		string toString();
 };
 

@@ -1,8 +1,6 @@
 #include "../../header/datamodel/Instance.hpp"
 #include "../../header/tools/Helper.hpp"
 #include <cassert>
-#include <iostream>
-#include <fmt/core.h>
 #include <algorithm>
 
 using namespace std;
@@ -14,6 +12,7 @@ Instance::Instance(ID const& numArguments, ID const& numAttacks)
 
 	for (ID i = 0; i < numArguments; i++)
 		arguments.emplace_back(i);
+	Argument::initTables(arguments.data(), arguments.size()); //As we do not resize the arguments vector, the addresses do not change
 
 	for (ID i = 0; i < numAttacks; i++)
 		attacks.emplace_back(i, Clause::ClauseType::Attack);	
@@ -41,28 +40,6 @@ size_t Instance::getNumberOfArguments() const
 void Instance::addRequiredArgument(Argument& argument, Sign const& sign)
 {
 	requiredArguments.push_back(pair(&argument, sign));
-}
-
-void Instance::print()
-{
-	cout << fmt::format("Arguments: ({}):", arguments.size()) << endl;
-	for (auto& argument: arguments)
-		cout << argument.toString() << endl;
-	cout << endl;
-	cout << "-------------------------" << endl;
-	cout << endl;
-	cout << fmt::format("Attacks: ({}):", attacks.size()) << endl;
-	for (auto& attack : attacks)
-		cout << attack.toString() << endl;
-	cout << endl;
-	cout << "-------------------------" << endl;
-	cout << endl;
-	cout << fmt::format("Required: ({}):", requiredArguments.size()) << endl;
-	for (auto& [argument, sign] : requiredArguments)
-	{
-		if (sign == -1) cout << "-";
-		cout << argument->toString() << endl;
-	}
 }
 
 vector<Argument*> Instance::getArgumentsCopy()
@@ -113,19 +90,32 @@ Clause& Instance::getNewClause(size_t const& capacity, Clause::ClauseType const&
 	}		
 }
 
-/*
-Clause& Instance::getNewOutputClause(size_t const& capacity)
-{
-	auto& clause = getNewClause(capacity, Clause::ClauseType::Output);	
-	return clause;
-}
-*/
-
 Clause& Instance::getNewLearnedClause(const size_t& capacity)
 {
 	auto& clause = getNewClause(capacity, Clause::ClauseType::Learned);	
 	learnedClauses.push_back(&clause);
 	return clause;
+}
+
+void Instance::writeProofDeletion(Clause* clause)
+{
+	auto proofFile = deletionProofFile;
+	*proofFile << "d ";
+
+	for (auto [beginMember, endMember] = clause->getMembersIterator(); beginMember != endMember; beginMember++)
+	{
+		if (Argument::signOf(*beginMember) == -1)
+			*proofFile << "-";
+		*proofFile << (*beginMember >> 1) + 1;
+		*proofFile << " ";
+	}
+	*proofFile << "0\n";
+}
+
+Clause& Instance::getNewPermanentClause(const size_t& capacity)
+{
+	//Will not be forgotten, as we do not add it to learnedClauses
+	return getNewClause(capacity, Clause::ClauseType::Learned);
 }
 
 void Instance::recycleClause(Clause& clause)
@@ -144,6 +134,10 @@ void Instance::recycleClause(Clause& clause)
 			Helper::swapRemove(forgottenClauses, clause.getForgottenIndex());
 			forgottenClauses[clause.getForgottenIndex()]->setForgottenIndex(clause.getForgottenIndex());
 		}
+		
+		if (deletionProofFile != nullptr)
+			writeProofDeletion(&clause);
+
 		availableClauses.push_back(&clause);
 	}
 }
@@ -153,24 +147,59 @@ size_t Instance::getNumberOfLearnedClauses() const
 	return learnedClauses.size();
 }
 
-void Instance::forgetClauses(size_t amountOfClausesToForget, std::unique_ptr<ofstream>& proofFile, bool generateProof)
+void Instance::setDeletionProofFile(ofstream* proofFile)
+{
+	deletionProofFile = proofFile;
+}
+
+void Instance::forgetClauses(size_t amountOfClausesToForget)
 {
 	assert(amountOfClausesToForget <= learnedClauses.size());
-	while (amountOfClausesToForget-- > 0)
-	{
-		Clause* clause = learnedClauses.front();
-		if (generateProof)
-			writeProofClause(clause, proofFile);
+	if (amountOfClausesToForget == 0)
+		return;
 
+	//Count the clauses for each LBD
+	vector<size_t> countPerLbd;
+	for (auto clause : learnedClauses)
+	{
+		if (clause->getLbd() >= countPerLbd.size())
+			countPerLbd.resize(clause->getLbd() + 1, 0);
+		countPerLbd[clause->getLbd()]++;
+	}
+
+	//We forget all clauses with an LBD above lbdLimit and the oldest atLimitToForget clauses with the LBD lbdLimit
+	size_t lbdLimit = countPerLbd.size() - 1;
+	size_t atLimitToForget = amountOfClausesToForget;
+	while (lbdLimit > 0 && countPerLbd[lbdLimit] <= atLimitToForget)
+		atLimitToForget -= countPerLbd[lbdLimit--];
+
+	//The learned clauses are sorted by age, so the remaining ones remain sorted
+	deque<Clause*> keptClauses;
+	for (auto clause : learnedClauses)
+	{
+		if (clause->getLbd() < lbdLimit || (clause->getLbd() == lbdLimit && atLimitToForget == 0))
+		{
+			keptClauses.push_back(clause);
+			continue;
+		}
+		if (clause->getLbd() == lbdLimit)
+			atLimitToForget--;
+
+		//Remove the clause from watchedIn lists. It might only be still in use if it is the reason for some assignment.
+		clause->removeWatches();
 		if (clause->isNotUsed())
-			availableClauses.push_back(clause); //Clause is not used anywhere and thus can be made available again
+		{
+			//As the clause is not used anymore, we put it back in the pool
+			if (deletionProofFile != nullptr)
+				writeProofDeletion(clause);
+			availableClauses.push_back(clause);
+		}
 		else
 		{
-			//Clause is still used somewhere and thus we cant make it available again yet
+			//Clause is still used somewhere and thus we cannot make it available again yet
 			clause->markAsForgotten(forgottenClauses.size());
 			forgottenClauses.push_back(clause);
 		}
-
-		learnedClauses.pop_front();
 	}
+	learnedClauses.swap(keptClauses);
 }

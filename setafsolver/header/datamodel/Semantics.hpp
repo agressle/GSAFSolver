@@ -12,10 +12,10 @@ class Semantics
 		/**
 		 * The semantics supported by the solver
 		 */
-		enum SemanticsType { stable };
+		enum SemanticsType { stable, admissible };
 
 		/**
-		 * @{return A object of Semantics that represents the provided string if none if the string could not be parsed}		 
+		 * {@return An object of Semantics that represents the provided string or none if the string could not be parsed}
 		 */
 		static optional<Semantics> tryParse(char* const& s);
 
